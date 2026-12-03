@@ -266,7 +266,8 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
         invoc: &Invocation,
         eager_expansion_root: LocalExpnId,
         force: bool,
-    ) -> Result<Arc<SyntaxExtension>, Indeterminate> {
+        exts: Option<(Arc<SyntaxExtension>, Res, bool)>,
+    ) -> Result<(Arc<SyntaxExtension>, Res, bool), Indeterminate> {
         let invoc_id = invoc.expansion_data.id;
         let (parent_scope, invocation_parent) = match (
             self.invocation_parent_scopes.get(&invoc_id),
@@ -332,19 +333,27 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
             }
             _ => None,
         };
-        let (ext, res) = self.smart_resolve_macro_path(
-            path,
-            kind,
-            supports_macro_expansion,
-            inner_attr,
-            parent_scope,
-            node_id,
-            force,
-            deleg_impl,
-            looks_like_invoc_in_mod_inert_attr,
-            sugg_span,
-        )?;
-
+        let (ext, res, set) = match exts {
+            Some(a) => a,
+            None => {
+                let (ext, res) = self.smart_resolve_macro_path(
+                    path,
+                    kind,
+                    supports_macro_expansion,
+                    inner_attr,
+                    parent_scope,
+                    node_id,
+                    force,
+                    deleg_impl,
+                    looks_like_invoc_in_mod_inert_attr,
+                    sugg_span,
+                )?;
+                (Arc::clone(ext), res, false)
+            }
+        };
+        if set {
+            return Ok((ext, res, set));
+        }
         let span = invoc.span();
         let def_id = if deleg_impl.is_some() { None } else { res.opt_def_id() };
         self.tcx.with_stable_hashing_context(|hcx| {
@@ -361,7 +370,7 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
             )
         });
 
-        Ok(Arc::clone(ext))
+        Ok((ext, res, true))
     }
 
     fn record_macro_rule_usage(&mut self, id: NodeId, rule_i: usize) {
@@ -453,14 +462,14 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
         let parent_scope = self.invocation_parent_scopes[&expn_id];
         for (i, resolution) in entry.resolutions.iter_mut().enumerate() {
             if resolution.exts.is_none() {
-                resolution.exts = Some(Arc::clone(
+                resolution.exts = Some(
                     match self.cm().resolve_derive_macro_path(
                         &resolution.path,
                         &parent_scope,
                         force,
                         None,
                     ) {
-                        Ok((Some(ext), _)) => {
+                        Ok((Some(ext), res)) => {
                             if !ext.helper_attrs.is_empty() {
                                 let span = resolution.path.segments.last().unwrap().ident.span;
                                 let ctxt = Macros20NormalizedSyntaxContext::new(span.ctxt());
@@ -472,16 +481,18 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
                             }
                             entry.has_derive_copy |= ext.builtin_name == Some(sym::Copy);
                             entry.has_derive_ord |= ext.builtin_name == Some(sym::Ord);
-                            ext
+                            (Arc::clone(ext), res)
                         }
-                        Ok(_) | Err(Determinacy::Determined) => self.dummy_ext(MacroKind::Derive),
+                        Ok(_) | Err(Determinacy::Determined) => {
+                            (Arc::clone(self.dummy_ext(MacroKind::Derive)), Res::Err)
+                        }
                         Err(Determinacy::Undetermined) => {
                             assert!(self.derive_data.is_empty());
                             self.derive_data = derive_data;
                             return Err(Indeterminate);
                         }
                     },
-                ));
+                );
             }
         }
         // Sort helpers in a stable way independent from the derive resolution order.

@@ -13,7 +13,7 @@ use rustc_data_structures::fx::{FxHashMap, FxIndexMap};
 use rustc_data_structures::sync;
 use rustc_errors::{BufferedEarlyLint, DiagCtxtHandle, ErrorGuaranteed};
 use rustc_feature::Features;
-use rustc_hir::def::MacroKinds;
+use rustc_hir::def::{MacroKinds, Res};
 use rustc_lint_defs::RegisteredTools;
 use rustc_parse::MACRO_ARGUMENTS;
 use rustc_parse::parser::Parser;
@@ -1024,7 +1024,7 @@ pub struct DeriveResolution {
     // FIXME: currently this field is only used in `is_none`/`is_some` conditions. However, the
     // `Arc<SyntaxExtension>` will be used if the FIXME in `MacroExpander::fully_expand_fragment`
     // is completed.
-    pub exts: Option<Arc<SyntaxExtension>>,
+    pub exts: Option<(Arc<SyntaxExtension>, Res<NodeId>)>,
     pub is_const: bool,
 }
 
@@ -1055,7 +1055,8 @@ pub trait ResolverExpand {
         invoc: &Invocation,
         eager_expansion_root: LocalExpnId,
         force: bool,
-    ) -> Result<Arc<SyntaxExtension>, Indeterminate>;
+        exts: Option<(Arc<SyntaxExtension>, Res<NodeId>, bool)>,
+    ) -> Result<(Arc<SyntaxExtension>, Res<NodeId>, bool), Indeterminate>;
 
     fn record_macro_rule_usage(&mut self, mac_id: NodeId, rule_index: usize);
 

@@ -22,7 +22,7 @@ use rustc_attr_parsing::{
 use rustc_data_structures::flat_map_in_place::FlatMapInPlace;
 use rustc_errors::PResult;
 use rustc_feature::Features;
-use rustc_hir::def::MacroKinds;
+use rustc_hir::def::{MacroKinds, Res};
 use rustc_parse::parser::{
     AllowConstBlockItems, AttemptLocalParseRecovery, CommaRecoveryMode, ForceCollect, Parser,
     RecoverColon, RecoverComma, Recovery, token_descr,
@@ -505,25 +505,20 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
                 continue;
             };
 
-            let ext = match ext {
-                Some(ext) => ext,
-                None => {
-                    let eager_expansion_root = if self.monotonic {
-                        invoc.expansion_data.id
-                    } else {
-                        orig_expansion_data.id
-                    };
-                    match self.cx.resolver.resolve_macro_invocation(
-                        &invoc,
-                        eager_expansion_root,
-                        force,
-                    ) {
-                        Ok(ext) => ext,
-                        Err(Indeterminate) => {
-                            // Cannot resolve, will retry this invocation later.
-                            undetermined_invocations.push((invoc, None));
-                            continue;
-                        }
+            let ext = {
+                let eager_expansion_root =
+                    if self.monotonic { invoc.expansion_data.id } else { orig_expansion_data.id };
+                match self.cx.resolver.resolve_macro_invocation(
+                    &invoc,
+                    eager_expansion_root,
+                    force,
+                    ext,
+                ) {
+                    Ok(ext) => ext,
+                    Err(Indeterminate) => {
+                        // Cannot resolve, will retry this invocation later.
+                        undetermined_invocations.push((invoc, None));
+                        continue;
                     }
                 }
             };
@@ -534,7 +529,7 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
             self.cx.force_mode = force;
 
             let fragment_kind = invoc.fragment_kind;
-            match self.expand_invoc(invoc, &ext.kind) {
+            match self.expand_invoc(invoc, &ext.0.kind) {
                 ExpandResult::Ready(fragment) => {
                     let mut derive_invocations = Vec::new();
                     let derive_placeholders = self
@@ -545,7 +540,7 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
                             derive_invocations.reserve(derives.len());
                             derives
                                 .into_iter()
-                                .map(|DeriveResolution { path, item, exts: _, is_const }| {
+                                .map(|DeriveResolution { path, item, exts, is_const }| {
                                     // FIXME: Consider using the derive resolutions (`_exts`)
                                     // instead of enqueuing the derives to be resolved again later.
                                     // Note that this can result in duplicate diagnostics.
@@ -559,7 +554,7 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
                                                 ..self.cx.current_expansion.clone()
                                             },
                                         },
-                                        None,
+                                        exts.map(|exts| (exts.0, exts.1, false)),
                                     ));
                                     NodeId::placeholder_from_expn_id(expn_id)
                                 })
@@ -625,7 +620,7 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
         &mut self,
         mut fragment: AstFragment,
         extra_placeholders: &[NodeId],
-    ) -> (AstFragment, Vec<(Invocation, Option<Arc<SyntaxExtension>>)>) {
+    ) -> (AstFragment, Vec<(Invocation, Option<(Arc<SyntaxExtension>, Res<NodeId>, bool)>)>) {
         // Resolve `$crate`s in the fragment for pretty-printing.
         self.cx.resolver.resolve_dollar_crates();
 
@@ -2108,7 +2103,7 @@ impl DummyAstNode for AstNodeWrapper<ast::Expr, MethodReceiverTag> {
 
 struct InvocationCollector<'a, 'b> {
     cx: &'a mut ExtCtxt<'b>,
-    invocations: Vec<(Invocation, Option<Arc<SyntaxExtension>>)>,
+    invocations: Vec<(Invocation, Option<(Arc<SyntaxExtension>, Res<NodeId>, bool)>)>,
     monotonic: bool,
 }
 
